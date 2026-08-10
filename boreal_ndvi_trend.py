@@ -1,7 +1,7 @@
 import numpy as np
 from osgeo import gdal
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, timedelta
 import time
 from scipy import stats
 import numpy as np
@@ -63,20 +63,32 @@ def tile_bounds(tile):
 	ymin = ymax-1.0
 	return (xmin,ymin,xmax,ymax)
 def get_files_l30(bbox, start_date, end_date,si):
-	file_list = []
+	file_list = {}
 	results = earthaccess.search_data(short_name='HLSL30_VI',cloud_hosted=True,temporal = (start_date, end_date),bounding_box = bbox)
 	for rec in results:
 		for url in rec.data_links(access='direct'):
 			if f'.{si.upper()}.tif' in url:
-				file_list.append(url)
+				year = int(url.split('.')[-5][0:4])
+				doy = int(url.split('.')[-5][4:7])
+				date = int((datetime(year,1,1)+timedelta(doy-1)).strftime('%Y%m%d'))
+				if date in file_list:
+					file_list[date] = [filename]
+				else:
+					file_list[date].append(filename)
 	return file_list
 def get_files_s30(bbox, start_date, end_date,si):
-	file_list = []
+	file_list = {}
 	results = earthaccess.search_data(short_name='HLSS30_VI',cloud_hosted=True,temporal = (start_date, end_date),bounding_box = bbox)
 	for rec in results:
 		for url in rec.data_links(access='direct'):
 			if f'.{si.upper()}.tif' in url:
-				file_list.append(url)
+				year = int(url.split('.')[-5][0:4])
+				doy = int(url.split('.')[-5][4:7])
+				date = int((datetime(year,1,1)+timedelta(doy-1)).strftime('%Y%m%d'))
+				if date in file_list:
+					file_list[date] = [filename]
+				else:
+					file_list[date].append(filename)
 	return file_list
 def get_files_lc2(tile,year,si):
 	s3_client = boto3.client('s3')
@@ -84,9 +96,14 @@ def get_files_lc2(tile,year,si):
 	df = pd.read_csv(response['Body'])
 	df_tile = df[(df['tile'] == tile) & (df['year'] == year)]
 	prod_ids = list(set(df_tile['prod_id'].tolist()))
-	file_list = []
+	file_list = {}
 	for prod_id in prod_ids:
-		file_list.append(df_tile[(df_tile['prod_id'] == prod_id)]['file'].tolist()[0])
+		filename = df_tile[(df_tile['prod_id'] == prod_id)]['file'].tolist()[0]
+		date = int(filename.split('_')[-6])
+		if date in file_list:
+			file_list[date] = [filename]
+		else:
+			file_list[date].append(filename)
 	return file_list
 
 def boreal_si_trend(tile,ys,ye,ds,de,output,indices,mode):
@@ -94,6 +111,7 @@ def boreal_si_trend(tile,ys,ye,ds,de,output,indices,mode):
 	nodata = -19999
 	warp_options = gdal.WarpOptions(xRes=0.00025,yRes=0.00025,dstSRS='EPSG:4326',outputBounds=bbox,targetAlignedPixels=True)
 	indices = indices.split(',')
+	n_min = ye-ys+1
 	for si in indices:
 		gt = None
 		wkt = None
@@ -113,55 +131,66 @@ def boreal_si_trend(tile,ys,ye,ds,de,output,indices,mode):
 					si_files = get_files_l30(bbox,f'{year}-{ds}',f'{year}-{de}',si)
 				elif mode == 'lc2':
 					si_files = get_files_lc2(tile,year,si)
+				
 				with tempfile.TemporaryDirectory() as cachedir:
-					for si_file in si_files:
-						logger.info(si_file)
-						si_arr = None
-						try:
-							if mode == 'lc2':
-								si_ds = gdal.Open(si_file)
-								si_arr = si_ds.GetRasterBand(1).ReadAsArray()
-								gt = si_ds.GetGeoTransform()
-								wkt = si_ds.GetProjectionRef()
-								xsize, ysize=si_ds.RasterXSize,si_ds.RasterYSize
-								si_ds = None
-								si_arr = np.where(si_arr == nodata,np.nan,0.0001*si_arr)
-							else:
-								local_file = earthaccess.download(si_file,local_path=cachedir,provider='LPCLOUD')
-								logger.info(local_file)
-								si_warped = gdal.Warp(f'{tmpdir}/si.tif', local_file, options=warp_options)
-								si_warped = None
-								si_ds = gdal.Open(f'{tmpdir}/si.tif')
-								si_arr = si_ds.GetRasterBand(1).ReadAsArray()
-								gt = si_ds.GetGeoTransform()
-								wkt = si_ds.GetProjectionRef()
-								xsize, ysize=si_ds.RasterXSize,si_ds.RasterYSize
-								si_ds = None
-								local_file_fmask = earthaccess.download(si_file.replace('_VI','').replace('-VI','').replace(f'{si.upper()}.tif','Fmask.tif'),local_path=cachedir,provider='LPCLOUD')
-								logger.info(local_file_fmask)
-								qa_warped = gdal.Warp(f'{tmpdir}/qa.tif', local_file_fmask, options=warp_options)
-								qa_warped = None
-								qa_ds = gdal.Open(f'{tmpdir}/qa.tif')
-								qa_arr = qa_ds.GetRasterBand(1).ReadAsArray()
-								qa_ds = None
-								mask = mask_hls(qa_arr,mask_list=['cloud','adj_cloud','water','snowice'])
-								si_arr = np.where((si_arr == nodata) |(mask == 1),np.nan,0.0001*si_arr)
-							if n is None:
-								n = np.where(np.isnan(si_arr),0,1)
-								sum_x = np.where(np.isnan(si_arr),0,year)
-								sum_y = np.where(np.isnan(si_arr),0,si_arr)
-								sum_xx = np.where(np.isnan(si_arr),0,year*year)
-								sum_yy = np.where(np.isnan(si_arr),0,si_arr*si_arr)
-								sum_xy = np.where(np.isnan(si_arr),0,year*si_arr)
-							else:
-								n += np.where(np.isnan(si_arr),0,1)
-								sum_x += np.where(np.isnan(si_arr),0,year)
-								sum_y += np.where(np.isnan(si_arr),0,si_arr)
-								sum_xx += np.where(np.isnan(si_arr),0,year*year)
-								sum_yy += np.where(np.isnan(si_arr),0,si_arr*si_arr)
-								sum_xy += np.where(np.isnan(si_arr),0,year*si_arr)
-						except Exception as e:
-							logger.info(f'Error processing {si_file}: {e}')
+					for date in si_files:
+						si_mosaic = np.zeros((4000, 4000))
+						si_mosaic_n = np.zeros((4000, 4000))
+						for si_file in si_files[date]:
+							logger.info(si_file)
+							si_arr = None
+							try:
+								if mode == 'lc2':
+									si_ds = gdal.Open(si_file)
+									si_arr = si_ds.GetRasterBand(1).ReadAsArray()
+									gt = si_ds.GetGeoTransform()
+									wkt = si_ds.GetProjectionRef()
+									xsize, ysize=si_ds.RasterXSize,si_ds.RasterYSize
+									si_ds = None
+									si_mosaic += np.where(si_arr == nodata,np.nan,0.0001*si_arr)
+									si_mosaic_n += np.where(si_arr == nodata,0,1)
+									si_arr = None
+								else:
+									local_file = earthaccess.download(si_file,local_path=cachedir,provider='LPCLOUD')
+									logger.info(local_file)
+									si_warped = gdal.Warp(f'{tmpdir}/si.tif', local_file, options=warp_options)
+									si_warped = None
+									si_ds = gdal.Open(f'{tmpdir}/si.tif')
+									si_arr = si_ds.GetRasterBand(1).ReadAsArray()
+									gt = si_ds.GetGeoTransform()
+									wkt = si_ds.GetProjectionRef()
+									xsize, ysize=si_ds.RasterXSize,si_ds.RasterYSize
+									si_ds = None
+									local_file_fmask = earthaccess.download(si_file.replace('_VI','').replace('-VI','').replace(f'{si.upper()}.tif','Fmask.tif'),local_path=cachedir,provider='LPCLOUD')
+									logger.info(local_file_fmask)
+									qa_warped = gdal.Warp(f'{tmpdir}/qa.tif', local_file_fmask, options=warp_options)
+									qa_warped = None
+									qa_ds = gdal.Open(f'{tmpdir}/qa.tif')
+									qa_arr = qa_ds.GetRasterBand(1).ReadAsArray()
+									qa_ds = None
+									mask = mask_hls(qa_arr,mask_list=['cloud','adj_cloud','water','snowice'])
+									si_mosaic += np.where((si_arr == nodata) |(mask == 1),0,0.0001*si_arr)
+									si_mosaic_n += np.where((si_arr == nodata) |(mask == 1),0,1)
+									si_arr = None
+							except Exception as e:
+								logger.info(f'Error processing {si_file}: {e}')
+						si_mosaic = np.where(si_mosaic_n > 0, si_mosaic/si_mosaic_n,np.nan)
+						si_mosaic_n = None
+						if n is None:
+							n = np.where(np.isnan(si_mosaic),0,1)
+							sum_x = np.where(np.isnan(si_mosaic),0,year)
+							sum_y = np.where(np.isnan(si_mosaic),0,si_mosaic)
+							sum_xx = np.where(np.isnan(si_mosaic),0,year*year)
+							sum_yy = np.where(np.isnan(si_mosaic),0,si_mosaic*si_mosaic)
+							sum_xy = np.where(np.isnan(si_mosaic),0,year*si_mosaic)
+						else:
+							n += np.where(np.isnan(si_mosaic),0,1)
+							sum_x += np.where(np.isnan(si_mosaic),0,year)
+							sum_y += np.where(np.isnan(si_mosaic),0,si_mosaic)
+							sum_xx += np.where(np.isnan(si_mosaic),0,year*year)
+							sum_yy += np.where(np.isnan(si_mosaic),0,si_mosaic*si_mosaic)
+							sum_xy += np.where(np.isnan(si_mosaic),0,year*si_mosaic)
+						
 			with np.errstate(divide='ignore', invalid='ignore'):
 				denom = (n * sum_xx) - (sum_x**2)
 				slopes = ((n * sum_xy) - (sum_x * sum_y)) / denom
@@ -175,9 +204,9 @@ def boreal_si_trend(tile,ys,ye,ds,de,output,indices,mode):
 				se_slope = s_err / np.sqrt(s_xx)
 				t_stats = slopes / se_slope
 				p_values = stats.t.sf(np.abs(t_stats), df) * 2
-				slopes[(n < 2) | np.isnan(slopes)] = nodata
-				intercepts[(n < 2) | np.isnan(intercepts)] = nodata
-				p_values[(n < 2) | np.isnan(p_values)] = nodata
+				slopes[(n < n_min) | np.isnan(slopes)] = nodata
+				intercepts[(n < n_min) | np.isnan(intercepts)] = nodata
+				p_values[(n < n_min) | np.isnan(p_values)] = nodata
 	
 				driver = gdal.GetDriverByName('GTiff')
 				output_ds = driver.Create(f'{tmpdir}/{tile}_slope.tif', xsize,ysize, 1, gdal.GDT_Float32, options=['COMPRESS=LZW','TILED=YES','COPY_SRC_OVERVIEWS=YES','BIGTIFF=YES'])
