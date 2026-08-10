@@ -72,9 +72,9 @@ def get_files_l30(bbox, start_date, end_date,si):
 				doy = int(url.split('.')[-5][4:7])
 				date = int((datetime(year,1,1)+timedelta(doy-1)).strftime('%Y%m%d'))
 				if date in file_list:
-					file_list[date] = [filename]
-				else:
 					file_list[date].append(filename)
+				else:
+					file_list[date] = [filename]
 	return file_list
 def get_files_s30(bbox, start_date, end_date,si):
 	file_list = {}
@@ -86,9 +86,9 @@ def get_files_s30(bbox, start_date, end_date,si):
 				doy = int(url.split('.')[-5][4:7])
 				date = int((datetime(year,1,1)+timedelta(doy-1)).strftime('%Y%m%d'))
 				if date in file_list:
-					file_list[date] = [filename]
-				else:
 					file_list[date].append(filename)
+				else:
+					file_list[date] = [filename]
 	return file_list
 def get_files_lc2(tile,year,si):
 	s3_client = boto3.client('s3')
@@ -101,9 +101,9 @@ def get_files_lc2(tile,year,si):
 		filename = df_tile[(df_tile['prod_id'] == prod_id)]['file'].tolist()[0]
 		date = int(filename.split('_')[-6])
 		if date in file_list:
-			file_list[date] = [filename]
-		else:
 			file_list[date].append(filename)
+		else:
+			file_list[date] = [filename]
 	return file_list
 
 def boreal_si_trend(tile,ys,ye,ds,de,output,indices,mode):
