@@ -147,7 +147,7 @@ def boreal_si_trend(tile,ys,ye,ds,de,output,indices,mode):
 									wkt = si_ds.GetProjectionRef()
 									xsize, ysize=si_ds.RasterXSize,si_ds.RasterYSize
 									si_ds = None
-									si_mosaic += np.where(si_arr == nodata,np.nan,0.0001*si_arr)
+									si_mosaic += np.where(si_arr == nodata,0,0.0001*si_arr)
 									si_mosaic_n += np.where(si_arr == nodata,0,1)
 									si_arr = None
 								else:
