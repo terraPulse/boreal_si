@@ -72,9 +72,9 @@ def get_files_l30(bbox, start_date, end_date,si):
 				doy = int(url.split('.')[-5][4:7])
 				date = int((datetime(year,1,1)+timedelta(doy-1)).strftime('%Y%m%d'))
 				if date in file_list:
-					file_list[date].append(filename)
+					file_list[date].append(url)
 				else:
-					file_list[date] = [filename]
+					file_list[date] = [url]
 	return file_list
 def get_files_s30(bbox, start_date, end_date,si):
 	file_list = {}
@@ -86,9 +86,9 @@ def get_files_s30(bbox, start_date, end_date,si):
 				doy = int(url.split('.')[-5][4:7])
 				date = int((datetime(year,1,1)+timedelta(doy-1)).strftime('%Y%m%d'))
 				if date in file_list:
-					file_list[date].append(filename)
+					file_list[date].append(url)
 				else:
-					file_list[date] = [filename]
+					file_list[date] = [url]
 	return file_list
 def get_files_lc2(tile,year,si):
 	s3_client = boto3.client('s3')
