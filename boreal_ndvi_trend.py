@@ -76,9 +76,10 @@ def get_files_l30(bbox, start_date, end_date,si):
 				else:
 					file_list[date] = [url]
 	return file_list
-def get_files_s30(bbox, start_date, end_date,si):
+def get_files_hls(bbox, start_date, end_date,si):
 	file_list = {}
-	results = earthaccess.search_data(short_name='HLSS30_VI',cloud_hosted=True,temporal = (start_date, end_date),bounding_box = bbox)
+	results = earthaccess.search_data(short_name='HLSL30_VI',cloud_hosted=True,temporal = (start_date, end_date),bounding_box = bbox)
+	results += earthaccess.search_data(short_name='HLSS30_VI',cloud_hosted=True,temporal = (start_date, end_date),bounding_box = bbox)
 	for rec in results:
 		for url in rec.data_links(access='direct'):
 			if f'.{si.upper()}.tif' in url:
@@ -126,7 +127,7 @@ def boreal_si_trend(tile,ys,ye,ds,de,output,indices,mode):
 		with tempfile.TemporaryDirectory() as tmpdir:
 			for year in range(ys,ye+1):
 				if mode == 'hls':
-					si_files = get_files_l30(bbox,f'{year}-{ds}',f'{year}-{de}',si)+get_files_s30(bbox,f'{year}-{ds}',f'{year}-{de}',si)
+					si_files = get_files_hls(bbox,f'{year}-{ds}',f'{year}-{de}',si)
 				elif mode == 'l30':
 					si_files = get_files_l30(bbox,f'{year}-{ds}',f'{year}-{de}',si)
 				elif mode == 'lc2':
