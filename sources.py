@@ -3,6 +3,9 @@ from dataclasses import dataclass
 
 COMMON_BANDS = ('blue', 'green', 'red', 'nir08', 'swir16', 'swir22')
 COMMON_VIS = ('NDVI', 'NDWI', 'NDMI', 'EVI', 'SAVI', 'MSAVI','NBR2','TVI')
+LANDSAT_VI_COLLECTION = 'pswang__boreal_si_calc__main'    # DPS STAC collection of calc_si.py outputs
+
+
 @dataclass(frozen=True)
 class SourceConfig:
 	"""Everything that differs between input collections."""
@@ -33,11 +36,14 @@ SOURCES = {
 		qa_bits={'fill': 0, 'dilated_cloud': 1, 'cloud': 3, 'shadow': 4, 'snow': 5, 'water': 7},
 		qa_nodata=1, band_nodata=0,
 		scale_factor=0.0000275, offset=-0.2, val_min=7273, val_max=43636),
+	# Landsat indices written by calc_si.py (algorithm boreal_si_calc) and published by DPS STAC. DPS names
+	# the collection {username}__{algorithm_name}__{algorithm_version}. Each item is one scene on one tile,
+	# with one asset per index (key = index name) and the scene's qa_pixel band as asset pixel_qa.
 	'landsat-vi': SourceConfig(
 		stac_url='https://dps-stac.maap-project.org',
-		collections=('landsat-vi',),
-		band_assets={'landsat-vi': dict(zip(COMMON_VIS, COMMON_VIS)),},
-		qa_asset='Fmask',
+		collections=(LANDSAT_VI_COLLECTION,),
+		band_assets={LANDSAT_VI_COLLECTION: {vi: vi for vi in COMMON_VIS + ('NDSI',)}},
+		qa_asset='pixel_qa',
 		qa_bits={'fill': 0, 'dilated_cloud': 1, 'cloud': 3, 'shadow': 4, 'snow': 5, 'water': 7},
 		qa_nodata=1, band_nodata=-19999,
 		scale_factor=0.0001, offset=0.0, val_min=-10000, val_max=10000),

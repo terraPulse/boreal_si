@@ -34,12 +34,32 @@ BLOCK_BYTES = 4
 # HLS granule ids: HLS-VI.<sensor>.T<MGRS tile>.<acquisition time>.v2.0. Granules of one overpass
 # share sensor and acquisition time and differ only in the MGRS tile.
 HLS_ID = re.compile(r'^HLS(?:-VI)?\.(?P<sensor>[LS]30)\.T\w{5}\.(?P<time>\d{7}T\d{6})\.')
+# Landsat Collection 2 scene ids: <sensor>_L2SP_<path><row>_<acquisition date>_... Scenes of one overpass
+# share sensor, path and date and differ only in the row. calc_si.py keeps the scene id in
+# boreal_si:source_item of its landsat-vi items.
+LANDSAT_ID = re.compile(r'^(?P<sensor>L[CEOT]0\d)_L2SP_(?P<path>\d{3})\d{3}_(?P<date>\d{8})_')
+
+# Metadata of the STAC Collection that DPS publishes as pswang__boreal_si_composite__<version>.
+STAC_COLLECTION = dict(
+	id='boreal_si_composite',    # replaced by DPS with {username}__{algorithm_name}__{algorithm_version}
+	title='Boreal spectral index composites',
+	description='Per-year median, maximum and count of valid acquisitions of spectral indices on boreal '
+				'tiles, from HLS v2.0 vegetation indices or boreal_si_calc Landsat indices, in EPSG:4326 at '
+				'0.00025 degrees. Median and maximum are Int16 (scale 0.0001, nodata -19999); count is Int16 '
+				'with nodata 0.',
+	license='proprietary',
+)
 
 
 def acquisition_key(item_dict):
 	"""Key shared by the granules of one acquisition; other ids are their own acquisition."""
 	m = HLS_ID.match(item_dict['id'])
-	return f"{m['sensor']}.{m['time']}" if m else item_dict['id']
+	if m:
+		return f"{m['sensor']}.{m['time']}"
+	m = LANDSAT_ID.match(item_dict.get('properties', {}).get('boreal_si:source_item', ''))
+	if m:
+		return f"{m['sensor']}.{m['path']}.{m['date']}"
+	return item_dict['id']
 
 
 def group_acquisitions(items):
@@ -150,6 +170,8 @@ def composite_index(tile, indices, ys, ye, ds, de, src, output):
 			query = catalog.search(collections=list(source.collections), datetime=f'{year}-{ds}/{year}-{de}',
 								   limit=100, bbox=search_bbox)
 			items = [f for page in query.pages_as_dicts() for f in page['features']]    # once per year, not per index
+		# boreal_si_calc items carry their tile; drop those of neighbouring tiles that the padded box finds.
+		items = [i for i in items if i.get('properties', {}).get('boreal_si:tile', tile) == tile]
 		groups = group_acquisitions(items)
 		qa_cache = {}    # acquisition -> packed QA mask (or None when nothing is usable), shared by all indices
 		logger.info(f'{len(items)} granules in {len(groups)} acquisitions found for {tile},{year}')
@@ -177,7 +199,8 @@ def composite_index(tile, indices, ys, ye, ds, de, src, output):
 			del si_med, si_max, si_cnt
 		del qa_cache
 	try:
-		write_stac_catalog(output, 'Boreal SI Composite Outputs', [p for p in item_files if os.path.exists(p)])
+		write_stac_catalog(output, 'Boreal SI Composite Outputs', [p for p in item_files if os.path.exists(p)],
+						   collection=STAC_COLLECTION)
 	except Exception as err:
 		logger.error(f'STAC catalog failed: {err}')
 

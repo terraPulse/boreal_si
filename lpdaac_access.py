@@ -19,6 +19,7 @@ os.environ['CPL_VSIL_CURL_NON_CACHED'] = '/vsis3/'
 os.environ['GDAL_MAX_DATASET_POOL_SIZE'] = '4000'
 earthaccess.login(strategy="environment")
 
+LPDAAC_S3_PREFIXES = ('/vsis3/lp-prod-protected/', '/vsis3/lp-prod-public/')
 S3_CREDENTIAL_MAX_AGE = 50 * 60   # seconds; the temporary LP DAAC credentials last about an hour
 _last_refresh = 0.0
 _refresh_lock = threading.Lock()    # composite_si.py reads scenes in several threads
@@ -42,9 +43,13 @@ def _refresh(force):
 	global _last_refresh
 	try:
 		creds = earthaccess.get_s3_credentials(daac="LPDAAC")
-		gdal.SetConfigOption("AWS_ACCESS_KEY_ID", creds["accessKeyId"])
-		gdal.SetConfigOption("AWS_SECRET_ACCESS_KEY", creds["secretAccessKey"])
-		gdal.SetConfigOption("AWS_SESSION_TOKEN", creds["sessionToken"])
+		# The temporary keys only work for LP DAAC buckets. Set them for those paths only, so that reads
+		# from other buckets (the DPS outputs in maap-ops-workspace, usgs-landsat) keep using the job's
+		# own AWS role.
+		for prefix in LPDAAC_S3_PREFIXES:
+			gdal.SetPathSpecificOption(prefix, "AWS_ACCESS_KEY_ID", creds["accessKeyId"])
+			gdal.SetPathSpecificOption(prefix, "AWS_SECRET_ACCESS_KEY", creds["secretAccessKey"])
+			gdal.SetPathSpecificOption(prefix, "AWS_SESSION_TOKEN", creds["sessionToken"])
 		gdal.SetConfigOption("AWS_REGION", "us-west-2")
 		_last_refresh = time.monotonic()
 	except Exception as err:

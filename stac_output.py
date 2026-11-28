@@ -33,13 +33,29 @@ def _footprint(ds):
 
 
 def write_stac_item(cog_path, tile, year, index, source_id, date_str, composite, scale_factor, nodata,
-					source_collection):
-	"""Write <cog>.json beside the COG and return the path to the item."""
+					source_collection, data_type='int16'):
+	"""Write <cog>.json beside the COG, describing that one COG, and return the path to the item."""
 	cog = Path(cog_path).resolve()
-	item_path = cog.with_suffix(".json")
+	title = f"{index.upper()} {source_id}" if composite == 'None' else f"{index.upper()} {composite}"
+	asset = dict(path=cog, scale=scale_factor, nodata=nodata, data_type=data_type, title=title,
+				 description=f"{index.upper()} scaled by {scale_factor}")
+	return write_multi_asset_item(cog.with_suffix(".json"), tile, year, source_id, date_str, composite,
+								  source_collection, {index: asset}, {"boreal_si:index": index,
+																	  "boreal_si:scale_factor": scale_factor})
+
+
+def write_multi_asset_item(item_path, tile, year, source_id, date_str, composite, source_collection, assets,
+						   extra_properties=None):
+	"""Write one STAC item with several COG assets on the same grid, and return the path to the item.
+
+	assets is {asset key: dict(path, scale, nodata, data_type, title, description)}. Asset hrefs are the
+	file names, relative to the item, as the DPS STAC ingestion requires. The item id is the item file
+	name without .json. Footprint and projection come from the first asset.
+	"""
+	item_path = Path(item_path).resolve()
 	dt = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
 
-	ds = gdal.Open(str(cog))
+	ds = gdal.Open(str(Path(next(iter(assets.values()))["path"]).resolve()))
 	bbox, geometry = _footprint(ds)
 	shape = [ds.RasterYSize, ds.RasterXSize]
 	transform = list(ds.GetGeoTransform())
@@ -52,17 +68,15 @@ def write_stac_item(cog_path, tile, year, index, source_id, date_str, composite,
 	wkt2 = None if epsg else srs.ExportToWkt()
 	ds = None
 
-	item = pystac.Item(
-		id=cog.stem, geometry=geometry, bbox=bbox, datetime=dt,
-		properties={
-			"boreal_si:tile": tile,
-			"boreal_si:year": int(year),
-			"boreal_si:index": index,
-			"boreal_si:composite": composite,
-			"boreal_si:scale_factor": scale_factor,
-			"boreal_si:source_item": source_id,
-			"boreal_si:source_collection": source_collection,
-		})
+	properties = {
+		"boreal_si:tile": tile,
+		"boreal_si:year": int(year),
+		"boreal_si:composite": composite,
+		"boreal_si:source_item": source_id,
+		"boreal_si:source_collection": source_collection,
+	}
+	properties.update(extra_properties or {})
+	item = pystac.Item(id=item_path.stem, geometry=geometry, bbox=bbox, datetime=dt, properties=properties)
 	proj = ProjectionExtension.ext(item, add_if_missing=True)
 	proj.epsg = epsg
 	if wkt2:
@@ -70,37 +84,53 @@ def write_stac_item(cog_path, tile, year, index, source_id, date_str, composite,
 	proj.shape = shape
 	proj.transform = transform
 	proj.bbox = None
-	if composite == 'None':
-		title=f"{index.upper()} {source_id}"
-	else:
-		title=f"{index.upper()} {composite}"
-	asset = pystac.Asset(href=cog.name, media_type=pystac.MediaType.COG,
-						 roles=["data"], title=title)
-	item.add_asset(index, asset)
-	RasterExtension.ext(asset, add_if_missing=True).bands = [
-		RasterBand.create(data_type=DataType.INT16, nodata=nodata, scale=scale_factor, unit="1")]
-	asset.extra_fields["bands"] = [{"name": index, "description": f"{index.upper()} scaled by {scale_factor}"}]
+	for key, a in assets.items():
+		asset = pystac.Asset(href=Path(a["path"]).name, media_type=pystac.MediaType.COG,
+							 roles=["data"], title=a["title"])
+		item.add_asset(key, asset)
+		RasterExtension.ext(asset, add_if_missing=True).bands = [
+			RasterBand.create(data_type=DataType(a["data_type"]), nodata=a["nodata"], scale=a["scale"], unit="1")]
+		asset.extra_fields["bands"] = [{"name": key, "description": a["description"]}]
 
 	item.set_self_href(str(item_path))
 	json.dumps(item.to_dict(), allow_nan=False)
+	item.validate()
 	item.save_object(include_self_link=False, dest_href=str(item_path))
 	return str(item_path)
 
 
-def write_stac_catalog(output_dir, desc, item_paths=None):
-	"""Write catalog.json in output_dir linking the given item JSONs (default: all *.json except the catalog)."""
+def write_stac_catalog(output_dir, desc, item_paths=None, collection=None):
+	"""Write catalog.json in output_dir linking the given item JSONs (default: all *.json except the catalog).
+
+	collection is an optional dict(id, title, description, license). If given, the items go into a STAC
+	Collection (collection.json) under the catalog, as the DPS STAC ingestion expects, so that the
+	published collection gets this title, description and license instead of the defaults. DPS replaces
+	the collection id with {username}__{algorithm_name}__{algorithm_version}.
+	"""
 	out = Path(output_dir).resolve()
 	catalog_path = out / "catalog.json"
 	catalog = pystac.Catalog(id="DPS", description=desc,
 							 catalog_type=pystac.CatalogType.SELF_CONTAINED)
 	catalog.set_self_href(str(catalog_path))
 	if item_paths is None:
-		item_paths = [p for p in out.glob("*.json") if p.name != "catalog.json"]
-	for p in sorted(Path(p).resolve() for p in item_paths):
-		item = pystac.Item.from_file(str(p))
-		catalog.add_item(item)
+		item_paths = [p for p in out.glob("*.json") if p.name not in ("catalog.json", "collection.json")]
+	items = [pystac.Item.from_file(str(p)) for p in sorted(Path(p).resolve() for p in item_paths)]
+	parent = catalog
+	if collection is not None and items:
+		parent = pystac.Collection(
+			id=collection["id"], title=collection["title"], description=collection["description"],
+			license=collection["license"],
+			extent=pystac.Extent(
+				pystac.SpatialExtent([[min(i.bbox[0] for i in items), min(i.bbox[1] for i in items),
+									   max(i.bbox[2] for i in items), max(i.bbox[3] for i in items)]]),
+				pystac.TemporalExtent([[min(i.datetime for i in items), max(i.datetime for i in items)]])))
+		catalog.add_child(parent)
+		parent.set_self_href(str(out / "collection.json"))
+	for item in items:
+		path = item.get_self_href()
+		parent.add_item(item)
 		# add_item applies PySTAC's nested layout; restore the sidecar location.
-		item.set_self_href(str(p))
+		item.set_self_href(path)
 	catalog.make_all_asset_hrefs_relative()
 	catalog.validate_all()
 	catalog.save(catalog_type=pystac.CatalogType.SELF_CONTAINED)

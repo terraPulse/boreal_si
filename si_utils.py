@@ -16,6 +16,7 @@ RES = 0.00025                 # output pixel size in degrees
 NODATA = -19999
 
 DEFAULT_MASK = ('dilated_cloud', 'cloud', 'shadow', 'snow', 'water')
+SI_CALC_MASK = ('dilated_cloud', 'cloud', 'shadow')
 
 INDEX_BANDS = {
 	'NDVI': ['nir08', 'red'],
@@ -139,7 +140,7 @@ def parse_indices(indices):
 	return list(dict.fromkeys(names))
 
 
-def mask_qa(qa_arr, qa_bits, mask_list=DEFAULT_MASK):
+def mask_qa(qa_arr, qa_bits, mask_list):
 	"""Boolean array, True where any of the listed QA flags is set."""
 	msk = np.zeros(qa_arr.shape, dtype=bool)
 	for m in mask_list:
@@ -185,12 +186,17 @@ def read_warped(src, warp_options):
 		ds = None
 
 
-def load_qa_mask(item_dict, source, qa_options):
+def load_qa(item_dict, source, qa_options):
+	"""Read the scene's QA band warped to the tile grid. Return (qa_array, geotransform, projection)."""
 	href = asset_href(item_dict, source.qa_asset)
 	if href is None:
 		raise KeyError(f'{source.qa_asset} asset missing')
-	qa_array, gt, wkt = read_warped(to_vsi(href).replace('usgs-landsat-ard/', 'usgs-landsat/'), qa_options)
-	return mask_qa(qa_array, source.qa_bits), gt, wkt
+	return read_warped(to_vsi(href).replace('usgs-landsat-ard/', 'usgs-landsat/'), qa_options)
+
+
+def load_qa_mask(item_dict, source, qa_options, mask_list=DEFAULT_MASK):
+	qa_array, gt, wkt = load_qa(item_dict, source, qa_options)
+	return mask_qa(qa_array, source.qa_bits, mask_list), gt, wkt
 
 
 def load_band(item_dict, asset_key, source, band_options):
@@ -240,7 +246,7 @@ def load_si_acquisition(items, index, source, band_options, qa_options, qa_cache
 		qa_paths = [to_vsi(_asset_path(item, source.qa_asset)).replace('usgs-landsat-ard/', 'usgs-landsat/')
 					for item in items]
 		qa_array, _, _ = read_warped(qa_paths, qa_options)
-		usable = ~mask_qa(qa_array, source.qa_bits)    # QA nodata (255) has the cloud bits set, so it is masked too
+		usable = ~mask_qa(qa_array, source.qa_bits, DEFAULT_MASK)    # QA nodata (255) has the cloud bits set, so it is masked too
 		del qa_array
 		if not usable.any():
 			qa_cache[key] = None
@@ -252,9 +258,17 @@ def load_si_acquisition(items, index, source, band_options, qa_options, qa_cache
 	return np.where(valid, si, NODATA).astype(np.int16), gt, wkt
 
 
+GDAL_TYPES = {np.dtype(np.int16): gdal.GDT_Int16, np.dtype(np.uint8): gdal.GDT_Byte, np.dtype(np.uint16): gdal.GDT_UInt16}
+
+
 def write_cog(array, gt, wkt, cog_file, nodata=NODATA):
-	"""Write array to a COG, via a temporary name so a failure never leaves a partial output."""
-	mem = gdal.GetDriverByName('MEM').Create('', array.shape[1], array.shape[0], 1, gdal.GDT_Int16)
+	"""Write array to a COG, via a temporary name so a failure never leaves a partial output.
+
+	The COG keeps the array's data type: Int16 for indices, Byte or UInt16 for QA bands.
+	"""
+	if array.dtype not in GDAL_TYPES:
+		raise TypeError(f'write_cog does not support {array.dtype} arrays')
+	mem = gdal.GetDriverByName('MEM').Create('', array.shape[1], array.shape[0], 1, GDAL_TYPES[array.dtype])
 	mem.SetGeoTransform(gt)
 	mem.SetProjection(wkt)
 	band = mem.GetRasterBand(1)

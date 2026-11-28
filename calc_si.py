@@ -3,11 +3,11 @@ import argparse
 import logging
 import numpy as np
 import numexpr as ne
-from stac_output import write_stac_item, write_stac_catalog
+from stac_output import write_multi_asset_item, write_stac_catalog
 from tile_utils import tile_bounds
 from sources import SOURCES
-from si_utils import (open_stac_client, INDEX_BANDS, INDEX_EQUATIONS, parse_indices, make_warp_options,
-                      load_qa_mask, load_band, write_cog)
+from si_utils import (open_stac_client, DEFAULT_MASK, SI_CALC_MASK, INDEX_BANDS, INDEX_EQUATIONS, parse_indices, make_warp_options,
+                      load_qa, mask_qa, load_band, write_cog)
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(name)s - %(message)s")
@@ -16,6 +16,17 @@ logger = logging.getLogger("boreal_si")
 import lpdaac_access  # logs in and sets up S3 credentials and GDAL config on import; refreshes them during long runs
 
 SEARCH_PAD = 0.0125           # bbox padding for the scene search (degrees)
+
+# Metadata of the STAC Collection that DPS publishes as pswang__boreal_si_calc__<version>.
+STAC_COLLECTION = dict(
+	id='boreal_si_calc',    # replaced by DPS with {username}__{algorithm_name}__{algorithm_version}
+	title='Boreal per-scene spectral indices',
+	description='Per-scene spectral indices (NDVI, EVI, SAVI, MSAVI, NDWI, NDMI, NBR2, TVI, NDSI) on boreal '
+				'tiles, from Landsat Collection 2 Level-2 or HLS v2.0 surface reflectance, in EPSG:4326 at '
+				'0.00025 degrees. Each item is one scene on one tile, with one Int16 COG asset per index '
+				'(scale 0.0001, nodata -19999) and the source QA band as the pixel_qa asset.',
+	license='proprietary',
+)
 
 
 
@@ -27,26 +38,44 @@ def compute_index(equation, input_arrays, mask_array, tgt_source):
 
 
 def process_scene(item_dict, source, tgt_source, tile, year, equations, bands, band_options, qa_options, output):
-	"""Compute every index for one scene. Return the list of COG paths written."""
+	"""Compute every index for one scene and write one STAC item for the scene.
+
+	The item <tile>_<year>_<scene_id>.json has one asset per index (key = index name, e.g. NDVI) and the
+	source QA band as asset pixel_qa, so that one item holds everything composite_si.py needs for a scene.
+	Return the list of item paths written (one, or none if the item could not be written).
+	"""
 	scene_id = item_dict['id']
 	collection = item_dict.get('collection')
 	if collection not in source.band_assets:
 		raise KeyError(f"unexpected collection '{collection}'")
 	assets = source.band_assets[collection]
 	date_str = item_dict['properties']['datetime'][:10]
-	mask_array, gt, wkt = load_qa_mask(item_dict, source, qa_options)
+	qa_array, gt, wkt = load_qa(item_dict, source, qa_options)
+	mask_array = mask_qa(qa_array, source.qa_bits, SI_CALC_MASK)
 	input_arrays = {band: load_band(item_dict, assets[band], source, band_options) for band in bands}
-	written = []
+	base = f'{output}/{tile}_{year}_{scene_id}'
+	stac_assets = {}
 	for si, equation in equations.items():
 		output_array = compute_index(equation, input_arrays, mask_array, tgt_source)
-		cog_file = f'{output}/{tile}_{year}_{scene_id}_{si}.tif'
-		write_cog(output_array, gt, wkt, cog_file)
-		try:
-			write_stac_item(cog_file, tile, year, si, scene_id, date_str, 'None', tgt_source.scale_factor, tgt_source.band_nodata, collection)
-		except Exception as err:
-			logger.error(f'STAC item failed for {cog_file}: {err}')
-		written.append(cog_file)
-	return written
+		cog_file = f'{base}_{si}.tif'
+		write_cog(output_array, gt, wkt, cog_file, tgt_source.band_nodata)
+		stac_assets[si] = dict(path=cog_file, scale=tgt_source.scale_factor, nodata=tgt_source.band_nodata,
+							   data_type='int16', title=f'{si} {scene_id}',
+							   description=f'{si} scaled by {tgt_source.scale_factor}')
+	# Save the QA band itself, so that the flags not masked above (snow, water, ...) can be applied later.
+	qa_file = f'{base}_pixel_qa.tif'
+	write_cog(qa_array, gt, wkt, qa_file, source.qa_nodata)
+	stac_assets['pixel_qa'] = dict(path=qa_file, scale=1, nodata=source.qa_nodata, data_type=str(qa_array.dtype),
+								   title=f'{source.qa_asset} {scene_id}',
+								   description=f'{source.qa_asset} QA bits of the source scene, unchanged')
+	del qa_array
+	try:
+		return [write_multi_asset_item(f'{base}.json', tile, year, scene_id, date_str, 'None', collection,
+									   stac_assets, {'boreal_si:indices': list(equations),
+													 'boreal_si:scale_factor': tgt_source.scale_factor})]
+	except Exception as err:
+		logger.error(f'STAC item failed for {base}.json: {err}')
+		return []
 
 
 def calc_index(tile, indices, ys, ye, ds, de, src, output):
@@ -72,13 +101,13 @@ def calc_index(tile, indices, ys, ye, ds, de, src, output):
 				logger.info(f'Found {scene_id} for {tile},{year}')
 				lpdaac_access.refresh_s3_credentials()
 				try:
-					written = process_scene(item_dict, source, tgt_source, tile, year, equations, bands,
-											band_options, qa_options, output)
-					item_files.extend(f[:-len('.tif')] + '.json' for f in written)
+					item_files.extend(process_scene(item_dict, source, tgt_source, tile, year, equations, bands,
+													band_options, qa_options, output))
 				except Exception as err:
 					logger.warning(f'Skipping {scene_id}: {err}')
 	try:
-		write_stac_catalog(output, 'Boreal SI Outputs', [p for p in item_files if os.path.exists(p)])
+		write_stac_catalog(output, 'Boreal SI Outputs', [p for p in item_files if os.path.exists(p)],
+						   collection=STAC_COLLECTION)
 	except Exception as err:
 		logger.error(f'STAC catalog failed: {err}')
 

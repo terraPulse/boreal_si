@@ -21,6 +21,8 @@ The temporary S3 credentials last about an hour. Both scripts check their age be
 
 Landsat Collection 2 data is read from the requester-pays `usgs-landsat` S3 bucket, so the environment needs AWS credentials that can pay for those requests.
 
+The temporary LP DAAC keys are set only for the `/vsis3/lp-prod-protected/` and `/vsis3/lp-prod-public/` paths (GDAL path-specific options). Reads from other buckets, such as `usgs-landsat` and the DPS outputs in `maap-ops-workspace` that `composite_si.py` reads for `landsat-vi`, use the job's own AWS role.
+
 ## Usage
 
 ### Per-scene indices (`calc_si.py`)
@@ -88,7 +90,7 @@ Defined in `sources.py` (`SOURCES`).
 |---|---|---|---|---|
 | `landsat-sr` | `calc_si.py` | `https://landsatlook.usgs.gov/stac-server` | `landsat-c2l2-sr` | Landsat Collection 2 Level-2 surface reflectance |
 | `hls-sr` | `calc_si.py` | `https://cmr.earthdata.nasa.gov/stac/LPCLOUD` | `HLSL30_2.0`, `HLSS30_2.0` | HLS v2.0 surface reflectance |
-| `landsat-vi` | `composite_si.py`, output scaling of `calc_si.py` | `https://dps-stac.maap-project.org` | `landsat-vi` | Precomputed Landsat indices |
+| `landsat-vi` | `composite_si.py`, output scaling of `calc_si.py` | `https://dps-stac.maap-project.org` | `pswang__boreal_si_calc__main` | Landsat indices written by `calc_si.py` (algorithm `boreal_si_calc`) |
 | `hls-vi` | `composite_si.py`, output scaling of `calc_si.py` | `https://cmr.earthdata.nasa.gov/stac/LPCLOUD` | `HLSL30_VI_2.0`, `HLSS30_VI_2.0` | HLS v2.0 vegetation indices |
 
 For `hls-vi`, `composite_si.py` does not use the STAC API. It searches CMR's granule API (`https://cmr.earthdata.nasa.gov/search/granules.umm_json`) directly, with one request per collection that covers the `--ds` to `--de` window of every year (up to 2000 granules per page). A 14-year job therefore sends 2 search requests instead of about 30. The results are the same scenes and asset links as the STAC search. This is set by `cmr_provider` and `cmr_collections` in `sources.py`; sources without them (`landsat-vi`) still use the STAC API, one search per year.
@@ -101,7 +103,7 @@ For each source, `sources.py` defines the band or index assets, the QA asset and
 
 `calc_si.py` reads the bands of the `-sr` source. It writes its results using the scale, valid range and nodata of the matching `-vi` source (`landsat-sr` → `landsat-vi`, `hls-sr` → `hls-vi`). Index values are therefore stored as `index / scale_factor` (that is, index × 10000) in Int16, truncated toward zero. Results outside `val_min` to `val_max` (−10000 to 10000) become nodata (−19999).
 
-Pixels flagged in QA as cloud, cloud-adjacent (dilated cloud), cloud shadow, snow/ice or water are set to nodata.
+`calc_si.py` sets pixels flagged in QA as cloud, cloud-adjacent (dilated cloud) or cloud shadow to nodata (`SI_CALC_MASK` in `si_utils.py`). Snow/ice and water pixels are kept, and the scene's QA band is saved as a separate `_pixel_qa` COG so that those flags can be applied later. `composite_si.py` sets pixels flagged as cloud, cloud-adjacent, cloud shadow, snow/ice or water to nodata (`DEFAULT_MASK`).
 
 ## Indices
 
@@ -121,15 +123,17 @@ Index names are case-insensitive on the command line and are written in upper ca
 
 The equations and band lists are defined in `si_utils.py` (`INDEX_EQUATIONS`, `INDEX_BANDS`).
 
-**NDSI is not fully supported yet.** `calc_si.py` applies the same QA mask as for the other indices, so snow/ice pixels are set to nodata, which removes the pixels NDSI is meant to measure. Writing the QA masks as separate files, instead of setting a fixed list of masked categories to nodata, is planned.
+**NDSI is not fully supported yet.** `calc_si.py` now keeps snow/ice pixels and saves the QA band, so NDSI is computed over snow. `composite_si.py` still masks snow/ice, and the HLS-VI products have no NDSI.
 
 ## Outputs
 
-All COGs are Int16 and LZW-compressed. The nodata value is −19999, except for the `_cnt` composite counts (see below). Each COG has a STAC item next to it with the same name and a `.json` extension.
+All index COGs are Int16 and LZW-compressed, with nodata −19999. The exceptions are the `_cnt` composite counts and the `_pixel_qa` QA bands (see below). `composite_si.py` writes a STAC item next to each COG, with the same name and a `.json` extension. `calc_si.py` writes one STAC item per scene (see below).
 
 `calc_si.py`, for each scene and index:
 
+- `<tile>_<year>_<scene_id>.json`: one STAC item for the scene, with one asset per index (key = index name, e.g. `NDVI`) and the asset `pixel_qa`. Its properties are `boreal_si:tile`, `boreal_si:year`, `boreal_si:source_item` (the Landsat or HLS scene id), `boreal_si:source_collection`, `boreal_si:indices` and `boreal_si:scale_factor`.
 - `<tile>_<year>_<scene_id>_<INDEX>.tif`
+- `<tile>_<year>_<scene_id>_pixel_qa.tif`, once per scene: the source QA band (`qa_pixel` for `landsat-sr`, `Fmask` for `hls-sr`) warped to the tile grid, with its original values and data type (UInt16 for Landsat, Byte for HLS) and the source's QA nodata (1 for Landsat, 255 for HLS). The bit meanings are in `qa_bits` in `sources.py`. Its raster `scale` is 1.
 
 `composite_si.py`, for each year and index (per-pixel statistic over all usable scenes in the window, ignoring masked pixels):
 
@@ -137,13 +141,13 @@ All COGs are Int16 and LZW-compressed. The nodata value is −19999, except for 
 - `<tile>_<year>_<INDEX>_max.tif`: maximum.
 - `<tile>_<year>_<INDEX>_cnt.tif`: number of valid acquisitions used for each pixel. Int16 with nodata 0 (not −19999) and no scaling, so its STAC raster `scale` is 1.
 
-`composite_si.py` works on acquisitions, not granules. One HLS overpass is split over several MGRS tiles, so a 1° tile gets up to 4 granules per acquisition (for 167W65N in 2020, 138 granules in 52 acquisitions). Granules with the same sensor and acquisition time in their id are mosaicked into one array with a single `gdal.Warp`. Each acquisition is therefore counted once in the median, maximum and count, also where adjacent MGRS tiles overlap. Other ids (for example `landsat-vi`) are not merged.
+`composite_si.py` works on acquisitions, not granules. One HLS overpass is split over several MGRS tiles, so a 1° tile gets up to 4 granules per acquisition (for 167W65N in 2020, 138 granules in 52 acquisitions). Granules with the same sensor and acquisition time in their id are mosaicked into one array with a single `gdal.Warp`. Each acquisition is therefore counted once in the median, maximum and count, also where adjacent MGRS tiles overlap. For `landsat-vi`, Landsat scenes of one overpass (same sensor, path and date in `boreal_si:source_item`, different rows) are merged the same way. Items of neighbouring tiles that the padded search box finds are dropped by their `boreal_si:tile`.
 
 For each year the QA (Fmask) mask of an acquisition is read once and reused for every index, kept as packed bits. An acquisition with no usable pixel in the tile (all cloud, or outside the tile) is skipped for the remaining indices without reading them. Acquisitions are read from S3 in `READ_THREADS` (8) parallel threads. These reads do not go to CMR, so they do not count toward its search rate limit. Each warp also overlaps reading and warping (`multithread=True`). `lpdaac_access.py` sets `GDAL_HTTP_MERGE_CONSECUTIVE_RANGES=YES` and a 256 MB `CPL_VSIL_CURL_CACHE_SIZE`, and COGs are compressed with all CPUs (`NUM_THREADS=ALL_CPUS`).
 
 The median, maximum and count are computed from the sorted Int16 values of each pixel in blocks of rows, without masked arrays (about 6 times faster than `np.ma.median`, with identical results). The block size is chosen from the number of acquisitions so that the arrays stay within `MEMORY_BUDGET` (10 GiB, in `composite_si.py`). On a 1° tile, 150 acquisitions measured a peak of about 9 GiB, which leaves room for the reads in flight on a 16 GiB machine. Above about 320 acquisitions per tile and year the held arrays alone exceed the budget, and a warning is logged. A pixel with no valid observation is nodata. In `composite_si.py` a pixel is masked when it is flagged in QA or outside `val_min` to `val_max`.
 
-For each job, `catalog.json` is a self-contained STAC catalog that links all items written by the job.
+For each job, `catalog.json` is a self-contained STAC catalog with one STAC Collection (`collection.json`) that links all items written by the job. All links and asset hrefs are relative, as the [DPS STAC ingestion](https://docs.maap-project.org/en/develop/technical-tutorials/dps-tutorial/dps-stac-metadata/) requires. DPS publishes the items in the collection `{username}__{algorithm_name}__{algorithm_version}` (for example `pswang__boreal_si_calc__main` and `pswang__boreal_si_composite__main`), with the title, description and license from `STAC_COLLECTION` in `calc_si.py` and `composite_si.py`. DPS rewrites the asset hrefs to absolute `s3://maap-ops-workspace/...` URLs and adds its own `maap-dps:*` properties and a `dps-metadata` asset.
 
 Each STAC item uses the projection and raster extensions, with raster `scale` equal to `scale_factor` (0.0001), and these properties:
 
