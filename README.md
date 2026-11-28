@@ -69,6 +69,8 @@ python composite_si.py --tile 150W65N --indices NDVI,NDWI --ys 2015 --ye 2020 \
 
 The arguments are the same as for `calc_si.py`, except that `--src` is `landsat-vi` or `hls-vi`. The default `--indices` is `NDVI,NDWI,NDMI,EVI,SAVI,MSAVI,NBR2,TVI`. NDSI is not available, because the VI products don't contain it.
 
+The MAAP OGC runner calls the run scripts with named inputs instead (`run_calc.sh --tile 155W59N --indices NDVI,NDWI --ys 2000 --ye 2015 --ds 07-01 --de 08-31 --src landsat-sr`). When the first argument starts with `--`, the scripts pass all arguments through to the Python script unchanged; otherwise they read the 7 positional arguments above. A missing `--indices` uses the default list.
+
 Both run scripts write to `./output` in the working directory.
 
 ## Tiles
