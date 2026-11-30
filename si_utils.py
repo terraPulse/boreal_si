@@ -111,37 +111,53 @@ def resolve_collection(source, max_retries=30):
 							   band_assets={m: source.band_assets['*'] for m in matches})
 
 
-def _dataset_filter(source, tile, ys, ye):
-	"""CQL2-JSON filter for the items of one boreal_si dataset on one tile and a range of years."""
-	args = [{'op': '=', 'args': [{'property': 'boreal_si:tile'}, tile]},
-			{'op': '>=', 'args': [{'property': 'boreal_si:year'}, int(ys)]},
-			{'op': '<=', 'args': [{'property': 'boreal_si:year'}, int(ye)]}]
-	if source.stac_filter:
-		args.insert(0, source.stac_filter)
-	return {'op': 'and', 'args': args}
+def _dataset_filter(source, extra_filter=None):
+	"""CQL2-JSON filter that tells a boreal_si dataset apart from the others in its collection, or None."""
+	args = [f for f in (source.stac_filter, extra_filter) if f]
+	return None if not args else args[0] if len(args) == 1 else {'op': 'and', 'args': args}
 
 
-def search_dataset_items(name, tile, ys, ye):
+def _composite_key(item):
+	p = item['properties']
+	return p['boreal_si:year'], p['boreal_si:index'], p['boreal_si:composite']
+
+
+def search_dataset_items(name, tile, ys, ye, extra_filter=None):
 	"""Return the STAC items of a boreal_si dataset in DPS STAC (e.g. hls-vi-composite) for a tile and years.
 
-	For a combined dataset (SourceConfig.combine, e.g. combined-vi-composite), each member dataset is
+	Items are found by the tile's bbox and the years' datetime range, and kept if their boreal_si:tile and
+	boreal_si:year match. For a combined dataset (SourceConfig.combine, e.g. combined-vi-composite), each member dataset is
 	searched, and for every (year, boreal_si:index, boreal_si:composite) only the item of the first member
 	that has one is kept. The result is a list of (dataset name, item dict), sorted by year, index and
 	composite, so that callers know which dataset each item came from.
+
+	extra_filter is an optional CQL2-JSON condition added to the search, e.g. on boreal_si:composite.
+	If the dataset's pattern matches several collections (an old and a newly numbered one) and both hold
+	an item for the same (year, index, composite), the one DPS published last (property created) is kept.
 	"""
 	source = SOURCES[name]
 	if source.combine:
 		chosen = {}
 		for member in source.combine:
-			for _, item in search_dataset_items(member, tile, ys, ye):
-				p = item['properties']
-				chosen.setdefault((p['boreal_si:year'], p['boreal_si:index'], p['boreal_si:composite']), (member, item))
+			for _, item in search_dataset_items(member, tile, ys, ye, extra_filter):
+				chosen.setdefault(_composite_key(item), (member, item))
 		return [chosen[k] for k in sorted(chosen)]
 	source = resolve_collection(source)
 	catalog = open_stac_client(source.stac_url)
-	search = catalog.search(collections=list(source.collections), filter=_dataset_filter(source, tile, ys, ye),
-							filter_lang='cql2-json', limit=100)
-	return [(name, item) for page in search.pages_as_dicts() for item in page['features']]
+	# Tile and years are searched by bbox and datetime, which DPS STAC answers from its spatial and time
+	# indexes; filters on boreal_si:tile and boreal_si:year were slow enough to time out (HTTP 503).
+	# The bbox is the tile shrunk by 0.001 degrees so that items of neighbouring tiles do not touch it.
+	xmin, ymin, xmax, ymax = tile_bounds(tile)
+	cql = _dataset_filter(source, extra_filter)
+	search = catalog.search(collections=list(source.collections), bbox=(xmin + 0.001, ymin + 0.001, xmax - 0.001, ymax - 0.001),
+							datetime=f'{int(ys)}-01-01T00:00:00Z/{int(ye)}-12-31T23:59:59Z', limit=1000,
+							**({'filter': cql, 'filter_lang': 'cql2-json'} if cql else {}))
+	items = [item for page in search.pages_as_dicts() for item in page['features']
+			 if item['properties'].get('boreal_si:tile') == tile and int(ys) <= item['properties'].get('boreal_si:year', -1) <= int(ye)]
+	latest = {}
+	for item in sorted(items, key=lambda i: i['properties'].get('created', ''), reverse=True):
+		latest.setdefault(_composite_key(item), item)
+	return [(name, latest[k]) for k in sorted(latest)]
 
 
 CMR_GRANULES_URL = 'https://cmr.earthdata.nasa.gov/search/granules.umm_json'
@@ -326,13 +342,14 @@ def load_si_acquisition(items, index, source, band_options, qa_options, qa_cache
 	return np.where(valid, si, NODATA).astype(np.int16), gt, wkt
 
 
-GDAL_TYPES = {np.dtype(np.int16): gdal.GDT_Int16, np.dtype(np.uint8): gdal.GDT_Byte, np.dtype(np.uint16): gdal.GDT_UInt16}
+GDAL_TYPES = {np.dtype(np.int16): gdal.GDT_Int16, np.dtype(np.uint8): gdal.GDT_Byte, np.dtype(np.uint16): gdal.GDT_UInt16,
+			  np.dtype(np.float32): gdal.GDT_Float32}
 
 
 def write_cog(array, gt, wkt, cog_file, nodata=NODATA):
 	"""Write array to a COG, via a temporary name so a failure never leaves a partial output.
 
-	The COG keeps the array's data type: Int16 for indices, Byte or UInt16 for QA bands.
+	The COG keeps the array's data type: Int16 for indices, Byte or UInt16 for QA bands, Float32 for trends.
 	"""
 	if array.dtype not in GDAL_TYPES:
 		raise TypeError(f'write_cog does not support {array.dtype} arrays')

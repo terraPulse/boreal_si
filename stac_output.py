@@ -58,7 +58,10 @@ def write_multi_asset_item(item_path, tile, year, source_id, date_str, composite
 	item file name without .json. Footprint and projection come from the first asset.
 	"""
 	item_path = Path(item_path).resolve()
-	dt = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+	if "T" in date_str:    # full timestamp, e.g. 2026-08-31T23:59:59Z
+		dt = datetime.fromisoformat(date_str.replace("Z", "+00:00")).astimezone(timezone.utc)
+	else:                  # date only, e.g. 2026-08-31 -> midnight UTC
+		dt = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
 
 	ds = gdal.Open(str(Path(next(iter(assets.values()))["path"]).resolve()))
 	bbox, geometry = _footprint(ds)
@@ -75,12 +78,13 @@ def write_multi_asset_item(item_path, tile, year, source_id, date_str, composite
 
 	properties = {
 		"boreal_si:tile": tile,
-		"boreal_si:year": int(year),
+		"boreal_si:year": None if year is None else int(year),
 		"boreal_si:composite": composite,
 		"boreal_si:source_item": source_id,
 		"boreal_si:source_collection": source_collection,
 	}
 	properties.update(extra_properties or {})
+	properties = {k: v for k, v in properties.items() if v is not None}    # e.g. no boreal_si:year for trends
 	item = pystac.Item(id=item_id or item_path.stem, geometry=geometry, bbox=bbox, datetime=dt, properties=properties)
 	proj = ProjectionExtension.ext(item, add_if_missing=True)
 	proj.epsg = epsg

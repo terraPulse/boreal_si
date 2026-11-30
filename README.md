@@ -6,6 +6,7 @@ Spectral-index tools for a geographic tile, designed to run as MAAP DPS jobs. Th
 |---|---|---|
 | `calc_si.py` | Computes per-scene spectral indices (NDVI, EVI, …) from surface reflectance. | `landsat-sr`, `hls-sr` |
 | `composite_si.py` | Builds per-year median and maximum composites of precomputed index (VI) products. | `landsat-vi`, `hls-vi` |
+| `calc_trend.py` | Fits per-pixel linear trends to the yearly median or maximum composites. | `hls-vi-composite`, `landsat-vi-composite`, `combined-vi-composite` |
 
 Each result is an Int16 Cloud Optimized GeoTIFF with a STAC item. Each job also writes one STAC catalog.
 
@@ -72,6 +73,34 @@ The arguments are the same as for `calc_si.py`, except that `--src` is `landsat-
 The MAAP OGC runner calls the run scripts with named inputs instead (`run_calc.sh --tile 155W59N --indices NDVI,NDWI --ys 2000 --ye 2015 --ds 07-01 --de 08-31 --src landsat-sr`). When the first argument starts with `--`, the scripts pass all arguments through to the Python script unchanged; otherwise they read the 7 positional arguments above. A missing `--indices` uses the default list.
 
 Both run scripts write to `./output` in the working directory.
+
+### Trends (`calc_trend.py`)
+
+DPS:
+
+```bash
+bash run_trend.sh <tile> <indices> <start_year> <end_year> <start_date> <end_date> <stat> <src> [n_min]
+bash run_trend.sh 179W52N NDVI,EVI 2013 2026 07-01 08-31 med hls-vi-composite
+bash run_trend.sh 179W52N NDVI 2000 2026 07-01 08-31 max combined-vi-composite 15
+```
+
+Directly:
+
+```bash
+python calc_trend.py --tile 179W52N --indices NDVI,EVI --ys 2013 --ye 2026 --ds 07-01 --de 08-31 \
+    --stat med --src hls-vi-composite --output ./output
+```
+
+`--stat` is `med` or `max`, and `--ds`/`--de` select the composites of that window (`boreal_si:composite`, e.g. `Median of 07-01:08-31`). `--src` is a composite dataset from `sources.py`. The default `--indices` is `NDVI,NDWI,NDMI,EVI,SAVI,MSAVI,NBR2,TVI`; `--ye - --ys` must be at least 2. `--n_min` (default 10) is the minimum number of years with a valid value for a pixel to get a trend; it must be at least 3 and at most `ye - ys + 1`. An empty `--n_min` (as DPS passes for an unset optional input) uses the default. As with `run_composite.sh`, the MAAP OGC runner's named inputs are passed through unchanged.
+
+`calc_trend.py` is based on [boreal_ndvi_trend.py](https://github.com/terraPulse/boreal_ndvi_trend/blob/main/boreal_ndvi_trend.py), with these differences:
+
+- It uses one composite per year (for each index and statistic) instead of every acquisition.
+- It reads no QA band, because the composites are already masked.
+- It finds the composites in DPS STAC with `si_utils.search_dataset_items` instead of `earthaccess` or a file list. For `combined-vi-composite`, HLS composites are used where both exist.
+- It takes `--stat` to fit trends to the median or the maximum composites.
+
+The fit and its outputs are the same: per pixel, an ordinary least squares line `value = intercept + slope * year` with the two-sided p-value of the slope. Unlike the original, which needed every year from `ys` to `ye`, a pixel gets a trend when at least `--n_min` years have a valid value; years without a composite are skipped. Composites are read in 8 threads (`READ_THREADS`) and held as float32 (about 64 MB per year on a 1° tile).
 
 ## Tiles
 
@@ -164,9 +193,17 @@ client.search(collections=['pswang__boreal_si_composite__main'],
               filter_lang='cql2-json')
 ```
 
-`combined-vi-composite` combines the two composite datasets for analyses that span the whole record (Landsat from 2000, HLS from 2013). `si_utils.search_dataset_items(name, tile, ys, ye)` returns the items of a dataset for one tile and a range of years as `(dataset name, item)` pairs, filtering on `boreal_si:tile` and `boreal_si:year` in DPS STAC. For `combined-vi-composite` it searches `hls-vi-composite` and then `landsat-vi-composite` (`combine` in `sources.py`, highest priority first) and keeps one item per year, `boreal_si:index` and `boreal_si:composite`: the HLS one where both have it (2013–2015), otherwise the Landsat one. The choice is made per index from the items that exist, so NDSI, which only the Landsat composites have for now, comes from Landsat; once HLS NDSI composites are published, HLS takes over NDSI for the overlapping years without a code change.
+`combined-vi-composite` combines the two composite datasets for analyses that span the whole record (Landsat from 2000, HLS from 2013). `si_utils.search_dataset_items(name, tile, ys, ye)` returns the items of a dataset for one tile and a range of years as `(dataset name, item)` pairs. It searches DPS STAC by the tile's bbox (shrunk by 0.001° so that neighbouring tiles do not match) and the years' datetime range, which DPS STAC answers from its indexes in about a second, and then keeps the items whose `boreal_si:tile` and `boreal_si:year` match. A filter on those two properties instead was slow enough to time out (HTTP 503). For `combined-vi-composite` it searches `hls-vi-composite` and then `landsat-vi-composite` (`combine` in `sources.py`, highest priority first) and keeps one item per year, `boreal_si:index` and `boreal_si:composite`: the HLS one where both have it (2013–2015), otherwise the Landsat one. The choice is made per index from the items that exist, so NDSI, which only the Landsat composites have for now, comes from Landsat; once HLS NDSI composites are published, HLS takes over NDSI for the overlapping years without a code change.
 
 The pattern `COMPOSITE_PATTERN` (`pswang__boreal_si_composite*__main`) also matches a numbered collection that a later registration creates (for example `pswang__boreal_si_composite_1300__main`). For datasets with a filter, every matching collection is searched, so HLS composites in the old collection and Landsat composites in a new one are both found.
+
+`calc_trend.py`, for each tile, index and statistic:
+
+- `<tile>_<ys>_<ye>_<src>_<INDEX>_<stat>_slope.tif`: slope in index units per year (Float32, nodata −19999).
+- `<tile>_<ys>_<ye>_<src>_<INDEX>_<stat>_intercept.tif`: intercept in index units at year 0 (Float32, nodata −19999).
+- `<tile>_<ys>_<ye>_<src>_<INDEX>_<stat>_pval.tif`: two-sided p-value of the slope (Float32, nodata −19999).
+- `<tile>_<ys>_<ye>_<src>_<INDEX>_<stat>_num.tif`: number of years with a valid value (UInt16, nodata 0).
+- `<tile>_<ys>_<ye>_<src>_<INDEX>_<stat>.json`: one STAC item with the four files as assets `slope`, `intercept`, `pval` and `num`. Its properties are `boreal_si:tile`, `boreal_si:index`, `boreal_si:composite`, `boreal_si:source_collection` (set from `--src`: `landsat-vi` for `landsat-vi-composite`, `HLSL30_VI_2.0,HLSS30_VI_2.0` for `hls-vi-composite`, and `landsat-vi,HLSL30_VI_2.0,HLSS30_VI_2.0` for `combined-vi-composite`, whatever years the composites found cover), `boreal_si:start_year`, `boreal_si:end_year` and `boreal_si:min_years` (the `--n_min` used), with `start_datetime` and `end_datetime` spanning the years (start of the first window to end of the last) and `datetime` equal to `end_datetime`.
 
 For each job, `catalog.json` is a self-contained STAC catalog with one STAC Collection (`collection.json`) that links all items written by the job. All links and asset hrefs are relative, as the [DPS STAC ingestion](https://docs.maap-project.org/en/develop/technical-tutorials/dps-tutorial/dps-stac-metadata/) requires. DPS publishes the items in the collection `{username}__{algorithm_name}__{algorithm_version}` (for example `pswang__boreal_si_calc_1218__main` and `pswang__boreal_si_composite__main`), with the title, description and license from `STAC_COLLECTION` in `calc_si.py`, and for composites from `collection_meta` of the output dataset in `sources.py`. DPS rewrites the asset hrefs to absolute `s3://maap-ops-workspace/...` URLs and adds its own `maap-dps:*` properties and a `dps-metadata` asset.
 
@@ -192,6 +229,7 @@ If a scene has a missing or unreadable asset, it is skipped with a warning and t
 |---|---|
 | `calc_si.py` | Scene search, index calculation, COG and STAC writing (per scene) |
 | `composite_si.py` | Median and maximum composites of VI products |
+| `calc_trend.py` | Per-pixel linear trends of the yearly composites |
 | `sources.py` | Source configurations (`SOURCES`, `SourceConfig`) |
 | `si_utils.py` | Index definitions, QA masking, warping, band loading, COG writing |
 | `tile_utils.py` | Tile id parsing and bounds |
@@ -199,5 +237,6 @@ If a scene has a missing or unreadable asset, it is skipped with a warning and t
 | `lpdaac_access.py` | Earthdata login, LP DAAC S3 credentials (refreshed every 50 minutes) and GDAL options; logs in on import |
 | `run_calc.sh` | DPS entry point for `calc_si.py` |
 | `run_composite.sh` | DPS entry point for `composite_si.py` |
+| `run_trend.sh` | DPS entry point for `calc_trend.py` |
 | `build_env.sh` | Conda environment update |
 | `dependencies.yml` | Conda dependencies |
