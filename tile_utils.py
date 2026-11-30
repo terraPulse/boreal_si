@@ -22,3 +22,13 @@ def tile_bounds(tile):
 	xmin = int(m['lon']) / divisor * (-1 if m['ew'] == 'W' else 1)
 	ymax = int(m['lat']) / divisor * (-1 if m['ns'] == 'S' else 1)
 	return (xmin, ymax - size, xmin + size, ymax)
+
+
+def search_bounds(tile, pad):
+	"""Tile bounds padded by pad degrees for a scene search, without going past (-180, -90, 180, 90).
+
+	A side that would cross the limit is not padded, because STAC APIs reject such boxes
+	(e.g. 180W51N would give xmin = -180.0125).
+	"""
+	xmin, ymin, xmax, ymax = tile_bounds(tile)
+	return (max(xmin - pad, -180.0), max(ymin - pad, -90.0), min(xmax + pad, 180.0), min(ymax + pad, 90.0))

@@ -4,7 +4,7 @@ import logging
 import numpy as np
 import numexpr as ne
 from stac_output import write_multi_asset_item, write_stac_catalog
-from tile_utils import tile_bounds
+from tile_utils import tile_bounds, search_bounds
 from sources import SOURCES
 from si_utils import (open_stac_client, DEFAULT_MASK, SI_CALC_MASK, INDEX_BANDS, INDEX_EQUATIONS, parse_indices, make_warp_options,
                       load_qa, mask_qa, load_band, write_cog)
@@ -87,7 +87,7 @@ def calc_index(tile, indices, ys, ye, ds, de, src, output):
 	bands = sorted({b for i in index_names for b in INDEX_BANDS[i]})
 	band_options = make_warp_options(tile, source.band_nodata)
 	qa_options = make_warp_options(tile, source.qa_nodata)
-	search_bbox = (xmin - SEARCH_PAD, ymin - SEARCH_PAD, xmax + SEARCH_PAD, ymax + SEARCH_PAD)
+	search_bbox = search_bounds(tile, SEARCH_PAD)    # padded, but never past (-180, -90, 180, 90)
 	os.makedirs(output, exist_ok=True)
 
 	catalog = open_stac_client(source.stac_url)

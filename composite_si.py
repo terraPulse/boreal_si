@@ -7,7 +7,7 @@ import logging
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
 from stac_output import write_stac_item, write_stac_catalog
-from tile_utils import tile_bounds
+from tile_utils import tile_bounds, search_bounds
 from sources import SOURCES
 from si_utils import (open_stac_client, search_cmr_by_year, resolve_collection, NODATA, parse_indices, make_warp_options,
                       load_si_acquisition, write_cog)
@@ -141,7 +141,7 @@ def composite_index(tile, indices, ys, ye, ds, de, src, output):
 	source = SOURCES[src]
 	index_names = parse_indices(indices)
 	xmin, ymin, xmax, ymax = tile_bounds(tile)
-	search_bbox = (xmin - SEARCH_PAD, ymin - SEARCH_PAD, xmax + SEARCH_PAD, ymax + SEARCH_PAD)
+	search_bbox = search_bounds(tile, SEARCH_PAD)    # padded, but never past (-180, -90, 180, 90)
 	os.makedirs(output, exist_ok=True)
 
 	delay = random.uniform(0, SEARCH_START_JITTER)
