@@ -33,24 +33,29 @@ def _footprint(ds):
 
 
 def write_stac_item(cog_path, tile, year, index, source_id, date_str, composite, scale_factor, nodata,
-					source_collection, data_type='int16'):
-	"""Write <cog>.json beside the COG, describing that one COG, and return the path to the item."""
+					source_collection, data_type='int16', extra_properties=None, item_id=None):
+	"""Write <cog>.json beside the COG, describing that one COG, and return the path to the item.
+
+	The item id is the COG name without .tif, unless item_id is given; the file name stays <cog>.json.
+	"""
 	cog = Path(cog_path).resolve()
 	title = f"{index.upper()} {source_id}" if composite == 'None' else f"{index.upper()} {composite}"
 	asset = dict(path=cog, scale=scale_factor, nodata=nodata, data_type=data_type, title=title,
 				 description=f"{index.upper()} scaled by {scale_factor}")
 	return write_multi_asset_item(cog.with_suffix(".json"), tile, year, source_id, date_str, composite,
 								  source_collection, {index: asset}, {"boreal_si:index": index,
-																	  "boreal_si:scale_factor": scale_factor})
+																	  "boreal_si:scale_factor": scale_factor,
+																	  **(extra_properties or {})},
+								  item_id=item_id)
 
 
 def write_multi_asset_item(item_path, tile, year, source_id, date_str, composite, source_collection, assets,
-						   extra_properties=None):
+						   extra_properties=None, item_id=None):
 	"""Write one STAC item with several COG assets on the same grid, and return the path to the item.
 
 	assets is {asset key: dict(path, scale, nodata, data_type, title, description)}. Asset hrefs are the
-	file names, relative to the item, as the DPS STAC ingestion requires. The item id is the item file
-	name without .json. Footprint and projection come from the first asset.
+	file names, relative to the item, as the DPS STAC ingestion requires. The item id is item_id, or the
+	item file name without .json. Footprint and projection come from the first asset.
 	"""
 	item_path = Path(item_path).resolve()
 	dt = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
@@ -76,7 +81,7 @@ def write_multi_asset_item(item_path, tile, year, source_id, date_str, composite
 		"boreal_si:source_collection": source_collection,
 	}
 	properties.update(extra_properties or {})
-	item = pystac.Item(id=item_path.stem, geometry=geometry, bbox=bbox, datetime=dt, properties=properties)
+	item = pystac.Item(id=item_id or item_path.stem, geometry=geometry, bbox=bbox, datetime=dt, properties=properties)
 	proj = ProjectionExtension.ext(item, add_if_missing=True)
 	proj.epsg = epsg
 	if wkt2:

@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from stac_output import write_stac_item, write_stac_catalog
 from tile_utils import tile_bounds
 from sources import SOURCES
-from si_utils import (open_stac_client, search_cmr_by_year, NODATA, parse_indices, make_warp_options,
+from si_utils import (open_stac_client, search_cmr_by_year, resolve_collection, NODATA, parse_indices, make_warp_options,
                       load_si_acquisition, write_cog)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(name)s - %(message)s")
@@ -18,6 +18,8 @@ logger = logging.getLogger("boreal_si")
 import lpdaac_access  # logs in and sets up S3 credentials and GDAL config on import; refreshes them during long runs
 
 SEARCH_PAD = 0.0125           # bbox padding for the scene search (degrees)
+# Dataset in sources.py that the composites of each input dataset belong to.
+OUTPUT_DATASET = {'landsat-vi': 'landsat-vi-composite', 'hls-vi': 'hls-vi-composite'}
 SEARCH_START_JITTER = 120     # seconds; random wait before the search so that many jobs do not search at once
 READ_THREADS = 8              # scenes read from S3 at the same time (S3 reads do not count toward the CMR rate limit)
 
@@ -38,18 +40,6 @@ HLS_ID = re.compile(r'^HLS(?:-VI)?\.(?P<sensor>[LS]30)\.T\w{5}\.(?P<time>\d{7}T\
 # share sensor, path and date and differ only in the row. calc_si.py keeps the scene id in
 # boreal_si:source_item of its landsat-vi items.
 LANDSAT_ID = re.compile(r'^(?P<sensor>L[CEOT]0\d)_L2SP_(?P<path>\d{3})\d{3}_(?P<date>\d{8})_')
-
-# Metadata of the STAC Collection that DPS publishes as pswang__boreal_si_composite__<version>.
-STAC_COLLECTION = dict(
-	id='boreal_si_composite',    # replaced by DPS with {username}__{algorithm_name}__{algorithm_version}
-	title='Boreal spectral index composites',
-	description='Per-year median, maximum and count of valid acquisitions of spectral indices on boreal '
-				'tiles, from HLS v2.0 vegetation indices or boreal_si_calc Landsat indices, in EPSG:4326 at '
-				'0.00025 degrees. Median and maximum are Int16 (scale 0.0001, nodata -19999); count is Int16 '
-				'with nodata 0.',
-	license='proprietary',
-)
-
 
 def acquisition_key(item_dict):
 	"""Key shared by the granules of one acquisition; other ids are their own acquisition."""
@@ -160,15 +150,18 @@ def composite_index(tile, indices, ys, ye, ds, de, src, output):
 	if source.cmr_collections:
 		items_by_year = search_cmr_by_year(source, search_bbox, ys, ye, ds, de)    # all years at once
 	else:
+		source = resolve_collection(source)    # e.g. landsat-vi: find pswang__boreal_si_calc_<n>__main
 		catalog = open_stac_client(source.stac_url)
 	item_files = []
-	collections = ','.join(source.collections)
+	output_dataset = SOURCES[OUTPUT_DATASET[src]]
+	collections = output_dataset.source_collection_label    # value of boreal_si:source_collection
 	for year in range(ys, ye + 1):
 		if source.cmr_collections:
 			items = items_by_year[year]
 		else:
 			query = catalog.search(collections=list(source.collections), datetime=f'{year}-{ds}/{year}-{de}',
-								   limit=100, bbox=search_bbox)
+								   limit=100, bbox=search_bbox,
+								   **({'filter': source.stac_filter, 'filter_lang': 'cql2-json'} if source.stac_filter else {}))
 			items = [f for page in query.pages_as_dicts() for f in page['features']]    # once per year, not per index
 		# boreal_si_calc items carry their tile; drop those of neighbouring tiles that the padded box finds.
 		items = [i for i in items if i.get('properties', {}).get('boreal_si:tile', tile) == tile]
@@ -192,7 +185,8 @@ def composite_index(tile, indices, ys, ye, ds, de, src, output):
 				write_cog(si_out, gt, wkt, out_file, nodata)
 				try:
 					write_stac_item(out_file, tile, year, si, 'Composite', f'{year}-{ds}', desc,
-									scale_factor, nodata, collections)
+									scale_factor, nodata, collections,
+									item_id=os.path.basename(out_file)[:-len('.tif')] + output_dataset.item_id_suffix)
 				except Exception as err:
 					logger.error(f'STAC item failed for {out_file}: {err}')
 				item_files.append(out_file[:-len('.tif')] + '.json')
@@ -200,7 +194,7 @@ def composite_index(tile, indices, ys, ye, ds, de, src, output):
 		del qa_cache
 	try:
 		write_stac_catalog(output, 'Boreal SI Composite Outputs', [p for p in item_files if os.path.exists(p)],
-						   collection=STAC_COLLECTION)
+						   collection=output_dataset.collection_meta)
 	except Exception as err:
 		logger.error(f'STAC catalog failed: {err}')
 

@@ -1,6 +1,8 @@
 """Shared helpers for boreal_si: index definitions, QA masking, warping, band loading and COG writing."""
 import os
 import time
+import fnmatch
+import dataclasses
 import random
 import logging
 import numpy as np
@@ -11,6 +13,7 @@ from pystac_client import Client
 from pystac_client.stac_api_io import StacApiIO
 from urllib3 import Retry
 from tile_utils import tile_bounds
+from sources import SOURCES
 
 RES = 0.00025                 # output pixel size in degrees
 NODATA = -19999
@@ -75,6 +78,70 @@ def open_stac_client(url, max_retries=30):
 def _retry(max_retries):
 	return _LoggingRetry(total=max_retries, backoff_factor=2, status_forcelist=(429, 500, 502, 503, 504),
 						 allowed_methods=None, respect_retry_after_header=True)
+
+
+def resolve_collection(source, max_retries=30):
+	"""Return source with its '*' collection placeholder replaced by the matching DPS STAC collection.
+
+	Lists the collections of the user's DPS catalog ({stac_url}/catalogs/user-{collection_user}/collections)
+	and keeps those whose id matches source.collection_pattern. Without a stac_filter exactly one must
+	match; with one, at least one must match and all matches are used, since the filter tells the datasets
+	in them apart. Otherwise the job stops with an error that lists the candidates. Sources without a
+	pattern are returned unchanged.
+	"""
+	if not source.collection_pattern:
+		return source
+	session = requests.Session()
+	session.mount('https://', HTTPAdapter(max_retries=_retry(max_retries)))
+	url = f"{source.stac_url.rstrip('/')}/catalogs/user-{source.collection_user}/collections"
+	ids = []
+	while url:
+		response = session.get(url, timeout=120)
+		response.raise_for_status()
+		page = response.json()
+		ids += [c['id'] for c in page.get('collections', [])]
+		url = next((link['href'] for link in page.get('links', []) if link.get('rel') == 'next'), None)
+	matches = sorted(i for i in ids if fnmatch.fnmatchcase(i, source.collection_pattern))
+	if not matches or (len(matches) > 1 and not source.stac_filter):
+		raise RuntimeError(f"Expected {'at least' if source.stac_filter else 'exactly'} one DPS STAC collection "
+						   f"matching '{source.collection_pattern}' in user-{source.collection_user}, "
+						   f"found {matches or 'none'} (all: {ids})")
+	logging.getLogger("boreal_si").info(f"Using DPS STAC collection(s) {', '.join(matches)}")
+	return dataclasses.replace(source, collections=tuple(matches),
+							   band_assets={m: source.band_assets['*'] for m in matches})
+
+
+def _dataset_filter(source, tile, ys, ye):
+	"""CQL2-JSON filter for the items of one boreal_si dataset on one tile and a range of years."""
+	args = [{'op': '=', 'args': [{'property': 'boreal_si:tile'}, tile]},
+			{'op': '>=', 'args': [{'property': 'boreal_si:year'}, int(ys)]},
+			{'op': '<=', 'args': [{'property': 'boreal_si:year'}, int(ye)]}]
+	if source.stac_filter:
+		args.insert(0, source.stac_filter)
+	return {'op': 'and', 'args': args}
+
+
+def search_dataset_items(name, tile, ys, ye):
+	"""Return the STAC items of a boreal_si dataset in DPS STAC (e.g. hls-vi-composite) for a tile and years.
+
+	For a combined dataset (SourceConfig.combine, e.g. combined-vi-composite), each member dataset is
+	searched, and for every (year, boreal_si:index, boreal_si:composite) only the item of the first member
+	that has one is kept. The result is a list of (dataset name, item dict), sorted by year, index and
+	composite, so that callers know which dataset each item came from.
+	"""
+	source = SOURCES[name]
+	if source.combine:
+		chosen = {}
+		for member in source.combine:
+			for _, item in search_dataset_items(member, tile, ys, ye):
+				p = item['properties']
+				chosen.setdefault((p['boreal_si:year'], p['boreal_si:index'], p['boreal_si:composite']), (member, item))
+		return [chosen[k] for k in sorted(chosen)]
+	source = resolve_collection(source)
+	catalog = open_stac_client(source.stac_url)
+	search = catalog.search(collections=list(source.collections), filter=_dataset_filter(source, tile, ys, ye),
+							filter_lang='cql2-json', limit=100)
+	return [(name, item) for page in search.pages_as_dicts() for item in page['features']]
 
 
 CMR_GRANULES_URL = 'https://cmr.earthdata.nasa.gov/search/granules.umm_json'
@@ -246,7 +313,8 @@ def load_si_acquisition(items, index, source, band_options, qa_options, qa_cache
 		qa_paths = [to_vsi(_asset_path(item, source.qa_asset)).replace('usgs-landsat-ard/', 'usgs-landsat/')
 					for item in items]
 		qa_array, _, _ = read_warped(qa_paths, qa_options)
-		usable = ~mask_qa(qa_array, source.qa_bits, DEFAULT_MASK)    # QA nodata (255) has the cloud bits set, so it is masked too
+		# QA nodata is fill: 255 for HLS Fmask, 1 (fill bit only) for Landsat qa_pixel, which DEFAULT_MASK misses.
+		usable = ~mask_qa(qa_array, source.qa_bits, DEFAULT_MASK) & (qa_array != source.qa_nodata)
 		del qa_array
 		if not usable.any():
 			qa_cache[key] = None
