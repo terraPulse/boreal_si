@@ -52,6 +52,9 @@ def process_scene(item_dict, source, tgt_source, tile, year, equations, bands, b
 	date_str = item_dict['properties']['datetime'][:10]
 	qa_array, gt, wkt = load_qa(item_dict, source, qa_options)
 	mask_array = mask_qa(qa_array, source.qa_bits, SI_CALC_MASK)
+	if not (~mask_array & (qa_array != source.qa_nodata)).any():
+		logger.info(f'Skipping {scene_id}: no valid pixels on {tile}')
+		return []
 	input_arrays = {band: load_band(item_dict, assets[band], source, band_options) for band in bands}
 	base = f'{output}/{tile}_{year}_{scene_id}'
 	stac_assets = {}

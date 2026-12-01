@@ -350,6 +350,7 @@ def write_cog(array, gt, wkt, cog_file, nodata=NODATA):
 	"""Write array to a COG, via a temporary name so a failure never leaves a partial output.
 
 	The COG keeps the array's data type: Int16 for indices, Byte or UInt16 for QA bands, Float32 for trends.
+	The COG uses LZW compression with a predictor (horizontal differencing for integers, floating point for Float32), which is lossless.
 	"""
 	if array.dtype not in GDAL_TYPES:
 		raise TypeError(f'write_cog does not support {array.dtype} arrays')
@@ -362,7 +363,7 @@ def write_cog(array, gt, wkt, cog_file, nodata=NODATA):
 	band.FlushCache()
 	part = cog_file + '.part'
 	try:
-		gdal.Translate(part, mem, format='COG', creationOptions=['COMPRESS=LZW', 'NUM_THREADS=ALL_CPUS'])
+		gdal.Translate(part, mem, format='COG', creationOptions=['COMPRESS=LZW', 'PREDICTOR=YES', 'NUM_THREADS=ALL_CPUS'])
 		os.replace(part, cog_file)
 	finally:
 		mem = None
