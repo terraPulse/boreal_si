@@ -125,7 +125,7 @@ SOURCES = {
 		scale_factor=0.0001, offset=0.0, val_min=-10000, val_max=10000,
 		source_collection_label='landsat-vi', item_id_suffix='_lc2',    # lc2 = Landsat Collection 2
 		collection_meta=dict(
-			id='landsat-vi-composite', title='Boreal Landsat spectral index composites', license='proprietary',
+			id='landsat-vi-composite', title='Boreal spectral index composites', license='proprietary',
 			description=_COMPOSITE_DESCRIPTION + 'landsat-vi, the Landsat Collection 2 Level-2 indices of '
 												 'boreal_si_calc.')),
 	'hls-vi-composite': SourceConfig(
@@ -139,7 +139,7 @@ SOURCES = {
 		# The same values as the HLS composites already in DPS STAC: ids <tile>_<year>_<INDEX>_<stat>.
 		source_collection_label='HLSL30_VI_2.0,HLSS30_VI_2.0', item_id_suffix='',
 		collection_meta=dict(
-			id='hls-vi-composite', title='Boreal HLS spectral index composites', license='proprietary',
+			id='hls-vi-composite', title='Boreal spectral index composites', license='proprietary',
 			description=_COMPOSITE_DESCRIPTION + 'hls-vi, the HLS v2.0 vegetation indices (HLSL30_VI, HLSS30_VI) '
 												 'of LP DAAC.')),
 	# HLS and Landsat composites together, for analyses over the whole record (Landsat from 2000, HLS from
