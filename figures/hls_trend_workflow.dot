@@ -1,0 +1,32 @@
+digraph G {
+  rankdir=TB; nodesep=0.35; ranksep=0.5; compound=true;
+  graph [fontname="Helvetica", fontsize=13, labeljust=l, style="rounded", color="#888888", pad=0.1];
+  node  [fontname="Helvetica", fontsize=12, width=4.3, fixedsize=false, shape=box, style="rounded,filled", fillcolor="#FFFFFF", color="#333333", penwidth=1.2, margin="0.18,0.10"];
+  edge  [color="#333333", penwidth=1.2, arrowsize=0.8];
+
+  subgraph cluster_a {
+    label=<<b>1. Query and mask</b>>; style="rounded,filled"; margin=14; fillcolor="#EAF1F8";
+    q [label=<<b>Query HLS VI scenes</b><br/>HLSL30_VI and HLSS30_VI v2.0 (NASA CMR)<br/>1° tile, seasonal window, each year>];
+    m [label=<<b>Quality masking</b><br/>Remove cloud, cloud adjacency, cloud shadow,<br/>snow/ice and water (Fmask); keep valid index range>];
+    g [label=<<b>Mosaic and reproject</b><br/>Merge granules of one overpass<br/>onto a common 0.00025° grid>];
+    q -> m -> g;
+  }
+
+  subgraph cluster_b {
+    label=<<b>2. Annual compositing</b>>; style="rounded,filled"; margin=14; fillcolor="#EEF5E9";
+    c [label=<<b>Per-pixel annual composite</b><br/>Median (or maximum) of all valid acquisitions<br/>in the seasonal window, for each index and year>];
+    s [label=<<b>Yearly composite STAC items</b><br/>One composite per tile, index and year>, shape=box, style="rounded,filled,dashed", fillcolor="#FFFFFF"];
+    c -> s;
+  }
+
+  subgraph cluster_c {
+    label=<<b>3. Trend calculation</b>>; style="rounded,filled"; margin=14; fillcolor="#FBF1E3";
+    t [label=<<b>Build annual time series</b><br/>Query the composite STAC and stack years<br/>for each tile and index>];
+    f [label=<<b>Per-pixel linear regression</b><br/>value = intercept + slope × year (ordinary least squares)<br/>Fitted where at least 10 years are valid>];
+    o [label=<<b>Trend maps (COG + STAC)</b><br/>slope, intercept, p-value of slope,<br/>number of valid years>, style="rounded,filled,bold", fillcolor="#FFFFFF"];
+    t -> f -> o;
+  }
+
+  g -> c [ltail=cluster_a, lhead=cluster_b];
+  s -> t [ltail=cluster_b, lhead=cluster_c];
+}

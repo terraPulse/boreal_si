@@ -10,6 +10,11 @@ Spectral-index tools for a geographic tile, designed to run as MAAP DPS jobs. Th
 
 Each result is an Int16 Cloud Optimized GeoTIFF with a STAC item. Each job also writes one STAC catalog.
 
+## Workflow
+Trends of HLS vegetation indices (`--src hls-vi`, then `hls-vi-composite`): HLS VI scenes are masked and composited per year by `composite_si.py`, and `calc_trend.py` fits a per-pixel linear trend to the yearly composites. The figure source and the vector versions (PDF, SVG) are in `figures/`.
+
+![Workflow from HLS VI query to annual composites to per-pixel trends](figures/hls_trend_workflow_horizontal.png)
+
 ## Setup
 
 ```bash
